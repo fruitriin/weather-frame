@@ -20,6 +20,7 @@
   --temp: #ff9e57;
   --feel: #ffd27a;
   --rain: #4ea1ff;
+  --rainmm: #a493ff;
   --wind: #7ee0c3;
   --hot: #ff6b6b;
   --cold: #6cb6ff;
@@ -33,6 +34,7 @@
   --temp: #e8742a;
   --feel: #c99412;
   --rain: #1f78e0;
+  --rainmm: #6a4fd8;
   --wind: #159a78;
   --hot: #d9363e;
   --cold: #1f6fd1;
@@ -229,7 +231,7 @@ body {
   </section>
 
   <section id="chart" class="card">
-    <h2><span>24時間</span><span class="legend"><span><i style="background:var(--temp)"></i>気温</span><span><i style="background:var(--feel)"></i>体感</span><span><i style="background:var(--rain);height:8px;width:6px"></i>降水確率</span></span></h2>
+    <h2><span>24時間</span><span class="legend"><span><i style="background:var(--temp)"></i>気温</span><span><i style="background:var(--feel)"></i>体感</span><span><i style="background:var(--rain);height:8px;width:6px"></i>降水確率</span><span><i style="background:var(--rainmm);height:8px;width:6px"></i>雨量</span></span></h2>
     <div id="chartBox"></div>
   </section>
 
@@ -377,7 +379,7 @@ function render(data) {
   const N = 25;
   const sl = (arr) => arr.slice(i0, i0 + N);
   drawChart(sl(h.time), sl(h.temperature_2m), sl(h.apparent_temperature), sl(h.precipitation_probability),
-    sl(h.weather_code), sl(h.is_day));
+    sl(h.precipitation || []), sl(h.weather_code), sl(h.is_day));
 
     // 週間
   $('weekTable').innerHTML = d.time.slice(0, 7).map((t, i) => {
@@ -398,10 +400,11 @@ function render(data) {
 }
 
 const CHART_VISIBLE_HOURS = 6; // 最初の表示に収める時間数。残りは横スクロールで見る
+const RAIN_MM_FULL = 10; // 雨量の棒が一番上に届く値（mm/時）
 const CHART_RESET_MS = 60 * 1000; // スクロールしたまま放置されたら先頭（今）に戻す
 let chartResetTimer = null;
 
-function drawChart(times, temps, feels, rains, codes, isDay) {
+function drawChart(times, temps, feels, rains, mms, codes, isDay) {
   const box = $('chartBox');
   const viewW = Math.max(box.clientWidth, 280);
   // 全画面の 2 列表示ではカードの高さいっぱいに描く
@@ -418,8 +421,10 @@ function drawChart(times, temps, feels, rains, codes, isDay) {
   if (hi - lo < minSpan) { const m = (hi + lo) / 2; lo = m - minSpan / 2; hi = m + minSpan / 2; }
   const y = (v) => top + (H - top - bottom) * (hi - v) / (hi - lo);
   const yr = (p) => (H - bottom) - (H - top - bottom) * p / 100;
+  // 雨量は RAIN_MM_FULL で棒が一番上に届く。それを超える分は数字で読む
+  const ym = (mm) => (H - bottom) - Math.max(2, (H - top - bottom) * Math.min(mm, RAIN_MM_FULL) / RAIN_MM_FULL);
   const path = (arr) => arr.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
-  const bw = colW * 0.6;
+  const bw = colW * 0.3, gap = 2;
 
   let s = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`;
   // 3時間ごとの補助線（日付の変わり目は実線）
@@ -427,11 +432,18 @@ function drawChart(times, temps, feels, rains, codes, isDay) {
     const hr = parseInt(t.slice(11, 13), 10);
     if (hr % 3 === 0) s += `<line x1="${x(i)}" x2="${x(i)}" y1="${top - 6}" y2="${H - bottom}" stroke="var(--line)" stroke-dasharray="${hr === 0 ? '' : '2 3'}"/>`;
   });
-  // 降水確率の棒
+  // 1 時間ごとに 2 本の棒を並べる。左が降水確率、右が雨量
   rains.forEach((p, i) => {
     if (!p) return;
-    s += `<rect x="${x(i) - bw / 2}" y="${yr(p)}" width="${bw}" height="${(H - bottom) - yr(p)}" fill="var(--rain)" opacity="${0.25 + p / 160}" rx="1.5"/>`;
-    if (p >= 30) s += `<text x="${x(i)}" y="${yr(p) - 2}" font-size="9" fill="var(--rain)" text-anchor="middle">${p}</text>`;
+    const cx = x(i) - gap / 2 - bw / 2;
+    s += `<rect x="${cx - bw / 2}" y="${yr(p)}" width="${bw}" height="${(H - bottom) - yr(p)}" fill="var(--rain)" opacity="0.7" rx="1.5"/>`;
+    if (p >= 30) s += `<text x="${cx}" y="${yr(p) - 2}" font-size="9" fill="var(--rain)" text-anchor="middle">${p}</text>`;
+  });
+  mms.forEach((mm, i) => {
+    if (!(mm >= 0.1)) return;
+    const cx = x(i) + gap / 2 + bw / 2;
+    s += `<rect x="${cx - bw / 2}" y="${ym(mm)}" width="${bw}" height="${(H - bottom) - ym(mm)}" fill="var(--rainmm)" rx="1.5"/>`;
+    if (mm >= 0.5) s += `<text x="${cx}" y="${ym(mm) - 2}" font-size="9" fill="var(--rainmm)" text-anchor="middle">${mm < 10 ? mm.toFixed(1) : Math.round(mm)}</text>`;
   });
   // 気温・体感
   s += `<path d="${path(feels)}" fill="none" stroke="var(--feel)" stroke-width="1.5" stroke-dasharray="4 3"/>`;
