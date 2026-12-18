@@ -169,6 +169,12 @@ body {
 #statusBar { display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
 #status { font-size: 10px; color: var(--muted); }
 #status.err { color: var(--hot); }
+#diag { position: fixed; inset: 12px; z-index: 2000; display: none; flex-direction: column; gap: 8px; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+#diag.on { display: flex; }
+#diag textarea { -webkit-user-select: text; user-select: text; flex: 1; width: 100%; font: 11px/1.4 ui-monospace, monospace; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
+#diag .row { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); }
+#diag .row span { flex: 1; }
+#diag button { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
 /* ホーム画面から開くとブラウザの再読み込みボタンがないので、自前で置く */
 #reload {
   width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--line);
@@ -257,6 +263,11 @@ body {
   <div id="statusBar"><span id="status">-</span><button id="reload" type="button" aria-label="再読み込み">↻</button></div>
 </div>
 
+<div id="diag">
+  <div class="row"><span id="diagInfo"></span><button id="diagCopy" type="button">コピー</button><button id="diagClear" type="button">消去</button><button id="diagClose" type="button">閉じる</button></div>
+  <textarea id="diagText" readonly></textarea>
+</div>
+
 <script>
 'use strict';
 
@@ -282,6 +293,41 @@ const $ = (id) => document.getElementById(id);
 const CACHE_KEY = `wf-last:${CONFIG.lat},${CONFIG.lon}`;
 const pad = (n) => String(n).padStart(2, '0');
 const WDAY = ['日', '月', '火', '水', '木', '金', '土'];
+
+// ---- 診断ログ ----
+// 同じ iPad で並べて表示している別アプリのメモリ警告と時刻で突き合わせるため、
+// ページの読み込みと定期処理の時刻を localStorage に残す。下の「予報更新」の文字を長押しすると取り出せる
+const DIAG_KEY = 'wf-diag';
+const DIAG_MAX = 3000;
+function diag(kind, detail = '') {
+  try {
+    const log = JSON.parse(localStorage.getItem(DIAG_KEY) || '[]');
+    log.push({ time: new Date().toISOString(), kind, detail });
+    if (log.length > DIAG_MAX) log.splice(0, log.length - DIAG_MAX);
+    localStorage.setItem(DIAG_KEY, JSON.stringify(log));
+  } catch (e) {}
+}
+// sessionStorage はタブが生きている間だけ残る。印があるのに自分で再読み込みしていなければ、
+// Safari がタブを破棄して読み込み直したとみなす
+function planReload(reason) {
+  try { sessionStorage.setItem('wf-planned', reason); } catch (e) {}
+  diag('reload', reason);
+  location.reload();
+}
+(() => {
+  let alive = null, planned = null;
+  try {
+    alive = sessionStorage.getItem('wf-alive');
+    planned = sessionStorage.getItem('wf-planned');
+    sessionStorage.removeItem('wf-planned');
+    sessionStorage.setItem('wf-alive', new Date().toISOString());
+  } catch (e) {}
+  const nav = performance.getEntriesByType?.('navigation')[0]?.type || '';
+  const how = !alive ? 'cold' : planned ? `planned:${planned}` : 'unplanned';
+  diag('load', `${how} nav=${nav}${alive ? ` prev=${alive}` : ''}`);
+})();
+document.addEventListener('visibilitychange', () => diag('visibility', document.visibilityState));
+window.addEventListener('pageshow', (e) => { if (e.persisted) diag('pageshow', 'bfcache'); });
 
 // ---- WMO 天気コード ----
 function weather(code, isDay = 1) {
@@ -762,8 +808,10 @@ async function refreshWind() {
   clearTimeout(windRefreshTimer);
   try {
     await fetchWind();
+    diag('wind', 'ok');
     windRefreshTimer = setTimeout(refreshWind, CONFIG.windInterval);
   } catch (e) {
+    diag('wind', `fail ${e?.message || e}`);
     windRefreshTimer = setTimeout(refreshWind, CONFIG.retryInterval);
   }
 }
@@ -837,8 +885,10 @@ async function refreshForecast() {
     lastOk = new Date();
     try { localStorage.setItem(CACHE_KEY, JSON.stringify(data)); } catch (e) {}
     setStatus(`予報更新 ${hhmm(lastOk)}（Open-Meteo / 気象庁ほか）`);
+    diag('forecast', 'ok');
     setTimeout(refreshForecast, CONFIG.forecastInterval);
   } catch (e) {
+    diag('forecast', `fail ${e?.message || e}`);
     setStatus(`予報の更新に失敗 ${hhmm(new Date())}${lastOk ? `・前回 ${hhmm(lastOk)}` : ''}`, true);
     setTimeout(refreshForecast, CONFIG.retryInterval);
   }
@@ -849,8 +899,10 @@ async function refreshRadar() {
   clearTimeout(radarRefreshTimer);
   try {
     await updateRadar();
+    diag('radar', `ok layers=${radarLayers.size} img=${document.images.length}`);
     radarRefreshTimer = setTimeout(refreshRadar, CONFIG.radarInterval);
   } catch (e) {
+    diag('radar', `fail ${e?.message || e}`);
     radarRefreshTimer = setTimeout(refreshRadar, CONFIG.retryInterval);
   }
 }
@@ -889,7 +941,7 @@ async function keepAwake() {
 }
 document.addEventListener('visibilitychange', keepAwake);
 document.addEventListener('click', keepAwake);
-$('reload').addEventListener('click', () => location.reload());
+$('reload').addEventListener('click', () => planReload('button'));
 
 // 画面サイズが変わったらグラフを描き直す
 let resizeT;
@@ -913,8 +965,33 @@ const loadedAt = Date.now();
 setInterval(() => {
   if (Date.now() - loadedAt < CONFIG.reloadInterval || !navigator.onLine) return;
   if (radarPlaying || Date.now() - radarTouchedAt < RADAR.resumeMs) return;
-  location.reload();
+  planReload('interval');
 }, 60 * 1000);
+
+// 診断ログの取り出し: 「予報更新」の文字を 1 秒長押しする
+function openDiag() {
+  let log = [];
+  try { log = JSON.parse(localStorage.getItem(DIAG_KEY) || '[]'); } catch (e) {}
+  $('diagText').value = log.map((r) => JSON.stringify(r)).join('\n');
+  $('diagInfo').textContent = `診断ログ ${log.length} 件（JSON Lines、時刻は UTC）`;
+  $('diag').classList.add('on');
+}
+let diagPressT;
+$('status').addEventListener('pointerdown', () => { diagPressT = setTimeout(openDiag, 1000); });
+['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => $('status').addEventListener(ev, () => clearTimeout(diagPressT)));
+$('diagClose').addEventListener('click', () => $('diag').classList.remove('on'));
+$('diagCopy').addEventListener('click', async () => {
+  const t = $('diagText');
+  try { await navigator.clipboard.writeText(t.value); }
+  catch (e) { t.select(); document.execCommand('copy'); }
+  $('diagCopy').textContent = 'コピーしました';
+  setTimeout(() => { $('diagCopy').textContent = 'コピー'; }, 2000);
+});
+$('diagClear').addEventListener('click', () => {
+  if (!confirm('診断ログを消去しますか？')) return;
+  try { localStorage.removeItem(DIAG_KEY); } catch (e) {}
+  openDiag();
+});
 </script>
 </body>
 </html>
